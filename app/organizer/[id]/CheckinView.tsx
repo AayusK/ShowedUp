@@ -10,6 +10,8 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { SiteFooter } from "@/components/SiteFooter";
 import { AwardModal } from "../AwardModal";
 import { OrganizerAccessModal } from "@/components/OrganizerAccessModal";
+import { PreviewNotice } from "@/components/PreviewNotice";
+import { PREVIEW_CODE, PREVIEW_MEMBERS, previewAttendees } from "@/lib/preview";
 import { formatDay, formatTime } from "@/lib/format";
 import { explorerLink } from "@/lib/solana";
 import { checkSession, clubHeaders, readSession, saveSession, type OrganizerSession } from "@/lib/organizerSession";
@@ -32,6 +34,10 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
   const [checkedSaved, setCheckedSaved] = useState(false);
   const [accessModal, setAccessModal] = useState(false);
   const [accessError, setAccessError] = useState("");
+  // Preview mode: not signed in to this club. The page shows a sample QR code (no claim code, so
+  // it can't be used to check in) and sample names; anything that changes something asks for the
+  // passcode first.
+  const preview = checkedSaved && !session;
 
   const [code, setCode] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
@@ -53,12 +59,13 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
 
   // Use the sign-in saved on the organizer page if it is for this event's club; otherwise ask.
   useEffect(() => {
+    // Not signed in to this club: the page opens in preview mode instead of asking right away.
     const saved = readSession();
-    if (!saved || saved.clubId !== club.id) { setCheckedSaved(true); setAccessModal(true); return; }
+    if (!saved || saved.clubId !== club.id) { setCheckedSaved(true); return; }
     checkSession(saved)
       .then((check) => {
         if (check.ok) setSession(saved);
-        else { saveSession(null); setAccessModal(true); }
+        else saveSession(null);
       })
       .catch(() => setSession(saved))
       .finally(() => setCheckedSaved(true));
@@ -100,9 +107,10 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
     return () => clearInterval(poll);
   }, [password, fetchCode]);
 
-  // Live check-in count, read from the event token's on-chain supply.
+  // Live check-in count, read from the event token's on-chain supply. (Preview shows sample names,
+  // so it shows their count instead.)
   useEffect(() => {
-    if (!event?.mint) return;
+    if (!event?.mint || !session) return;
     let cancelled = false;
     const load = async () => {
       try {
@@ -115,7 +123,7 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
     load();
     const poll = setInterval(load, COUNT_POLL_MS);
     return () => { cancelled = true; clearInterval(poll); };
-  }, [event]);
+  }, [event, session]);
 
   // "Who's here": names of everyone who has claimed, newest first (organizer password needed).
   const [roster, setRoster] = useState<Attendee[] | null>(null);
@@ -143,9 +151,34 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
     return () => { cancelled = true; clearInterval(poll); };
   }, [event, session, rosterTick]);
 
+  // Preview: sample names and count, and a sample code that counts down like the real one.
+  useEffect(() => {
+    if (!preview) return;
+    const sample = previewAttendees();
+    setRoster(sample);
+    setRevocable(true);
+    setAttendees(sample.length);
+    setCode(PREVIEW_CODE);
+    setExpiresAt(Date.now() + WINDOW_S * 1000);
+  }, [preview]);
+
+  // Signing in from preview: drop the samples so the real names, count and code load.
+  const onUnlocked = (unlocked: { session: OrganizerSession }) => {
+    setRoster(null);
+    setMembers(null);
+    setAttendees(null);
+    setCode(null);
+    setExpiresAt(null);
+    setSession(unlocked.session);
+    setAccessModal(false);
+    setAccessError("");
+  };
+  const askForPasscode = () => { setAccessError(""); setAccessModal(true); };
+
   // Take back a badge given by mistake: the club burns that person's token on Solana.
   const revoke = async (a: Attendee) => {
-    if (!event || !session || revoking) return;
+    if (!session) { askForPasscode(); return; }
+    if (!event || revoking) return;
     if (!window.confirm(`Take back this badge from ${a.name}? It is removed from their track record on Solana. This can't be undone.`)) return;
     setRevoking(a.wallet);
     setRevokeError("");
@@ -174,19 +207,21 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
   const [adding, setAdding] = useState<string | null>(null);
   const [addNote, setAddNote] = useState<{ ok: boolean; text: ReactNode } | null>(null);
   useEffect(() => {
-    if (!addOpen || !session || members !== null) return;
+    if (!addOpen || members !== null) return;
+    if (!session) { if (preview) setMembers(PREVIEW_MEMBERS); return; }
     fetch(`/api/clubs/${club.id}/members`, { headers: clubHeaders(session), cache: "no-store" })
       .then((r) => (r.ok ? r.json() : { members: [] }))
       .then((d: { members?: { wallet: string; name: string }[] }) => setMembers(d.members ?? []))
       .catch(() => setMembers([]));
-  }, [addOpen, session, members, club.id]);
+  }, [addOpen, session, preview, members, club.id]);
   const here = new Set((roster ?? []).map((a) => a.wallet));
   const q = addQuery.trim();
   const looksLikeWallet = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(q);
   const suggestions = !q || looksLikeWallet ? [] : (members ?? [])
     .filter((m) => !here.has(m.wallet) && m.name.toLowerCase().includes(q.toLowerCase())).slice(0, 5);
   const addPerson = async (wallet: string, label: string) => {
-    if (!event || !session || adding) return;
+    if (!session) { askForPasscode(); return; }
+    if (!event || adding) return;
     setAdding(wallet);
     setAddNote(null);
     try {
@@ -218,8 +253,10 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
   }, []);
 
   useEffect(() => {
-    if (expiresAt !== null && now >= expiresAt) fetchCode();
-  }, [now, expiresAt, fetchCode]);
+    if (expiresAt === null || now < expiresAt) return;
+    if (preview) setExpiresAt(Date.now() + WINDOW_S * 1000);
+    else fetchCode();
+  }, [now, expiresAt, fetchCode, preview]);
 
   useEffect(() => {
     if (attendees !== null && prevAttendees.current !== null && attendees > prevAttendees.current) {
@@ -263,7 +300,8 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
   const streamedCount = roster ? roster.filter((a) => a.source === "stream").length : 0;
   const seconds = expiresAt === null ? WINDOW_S : Math.max(0, Math.ceil((expiresAt - now) / 1000));
   const urgency = seconds <= 5 ? "countdown-urgent" : seconds <= 10 ? "countdown-warning" : "";
-  const claimUrl = code && origin ? `${origin}/claim/${event.id}?c=${code}` : "";
+  // In preview the QR has no claim code, so scanning it opens the event page but can't check anyone in.
+  const claimUrl = code && origin ? (preview ? `${origin}/claim/${event.id}` : `${origin}/claim/${event.id}?c=${code}`) : "";
   // Phones scan with the camera. With sign-in on, the QR opens the claim page in the phone's
   // browser (it still offers "Open in Phantom"); without it, straight inside Phantom as before.
   const qrValue = claimUrl ? (signInEnabled ? claimUrl : phantomBrowseLink(claimUrl, origin)) : "";
@@ -276,9 +314,12 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
         <h1>{event.name}</h1>
         <p>{formatDay(event.date)} · {formatTime(event.date)}{event.location && <> · {event.location}</>}{event.mint && <> · <a href={explorerLink(event.mint)} target="_blank" rel="noreferrer">Badge on Solana <Icon name="external" size={13}/></a></>}</p>
       </div>
-      {!event.mint && session && <button type="button" className="button secondary ci-present" onClick={() => setAwarding(true)}><Icon name="spark" size={15}/> Confirm a contribution</button>}
+      {!event.mint && (session || preview) && <button type="button" className="button secondary ci-present" onClick={() => { setAwarding(true); if (!session) askForPasscode(); }}><Icon name="spark" size={15}/> Confirm a contribution</button>}
       <button type="button" className="button primary ci-present present-open" onClick={startPresenting}>Present on a projector <Icon name="external" size={15}/></button>
     </div>
+    {preview && <PreviewNotice text={<>The QR code and names below are samples, so you can see how check-in works. Enter {club.name}’s passcode to start real check-in and see who’s here.</>}>
+      <button className="button primary" onClick={askForPasscode}>Enter passcode <Icon name="arrow" size={15}/></button>
+    </PreviewNotice>}
     <div className="ci-grid">
       <section className={`ci-card ci-qr qr-panel${urgency ? " " + urgency : ""}`} aria-label="Check-in QR code">
         <div className="ci-card-head"><span className="ci-live">Check-in is open</span><span className="ci-how">{signInEnabled ? "Scan with a phone camera · sign in · tap Claim" : "Scan with a phone camera · opens in Phantom · tap Claim"}</span></div>
@@ -289,14 +330,15 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
         <div className="countdown-track"><div style={{width: `${seconds / WINDOW_S * 100}%`}}/></div>
         {codeError && <p className="form-error" role="alert">{codeError}</p>}
         {localOnly && <p className="form-error" role="alert">Phones can’t open “localhost”, so this QR code won’t work on a phone. Open this page from the Vercel link (or a tunnel link), or set PUBLIC_SITE_URL on the server.</p>}
-        {!password && checkedSaved
-          ? <button className="text-link qr-link" onClick={() => { setAccessError(""); setAccessModal(true); }}>Enter club passcode <Icon name="arrow" size={16}/></button>
+        {preview && <p className="ci-add-hint">Sample QR code: it can’t be used to check in.</p>}
+        {preview
+          ? <button className="text-link qr-link" onClick={askForPasscode}>Enter club passcode to start check-in <Icon name="arrow" size={16}/></button>
           : claimUrl && <a href={claimUrl} target="_blank" rel="noreferrer" className="text-link qr-link">Open the attendee screen <Icon name="arrow" size={16}/></a>}
       </section>
       <aside className="ci-card ci-roster roster-panel" aria-label="Who’s here">
         <div className={`ci-count${countBump ? " count-bump" : ""}`} aria-live="polite"><strong>{attendees ?? "–"}</strong><span>{attendees === 1 ? "person showed up" : "people showed up"}</span></div>
-        <div className="roster-head"><h2>Who’s here</h2>{roster && <span className="roster-count">{roster.length}</span>}{session && <button type="button" className="ci-add-toggle" aria-expanded={addOpen} onClick={() => { setAddOpen(!addOpen); setAddNote(null); }}>{addOpen ? "Done" : "+ Add someone"}</button>}</div>
-        {addOpen && session && <div className="ci-add">
+        <div className="roster-head"><h2>Who’s here</h2>{roster && <span className="roster-count">{roster.length}</span>}{(session || preview) && <button type="button" className="ci-add-toggle" aria-expanded={addOpen} onClick={() => { setAddOpen(!addOpen); setAddNote(null); }}>{addOpen ? "Done" : "+ Add someone"}</button>}</div>
+        {addOpen && (session || preview) && <div className="ci-add">
           <input value={addQuery} onChange={(e) => setAddQuery(e.target.value)} placeholder="Search members or paste a wallet" aria-label="Search members or paste a wallet address" autoCapitalize="off" autoCorrect="off" spellCheck={false} autoFocus/>
           {looksLikeWallet && <button type="button" className="ci-add-option" disabled={adding !== null} onClick={() => addPerson(q, `${q.slice(0, 4)}…${q.slice(-4)}`)}><span>Add wallet <code>{q.slice(0, 4)}…{q.slice(-4)}</code></span><b>{adding === q ? "Adding…" : here.has(q) ? "Already here" : "Add"}</b></button>}
           {suggestions.map((m) => <button type="button" key={m.wallet} className="ci-add-option" disabled={adding !== null} onClick={() => addPerson(m.wallet, m.name)}><span>{m.name} <code>{m.wallet.slice(0, 4)}…{m.wallet.slice(-4)}</code></span><b>{adding === m.wallet ? "Adding…" : "Add"}</b></button>)}
@@ -333,6 +375,6 @@ export default function CheckinView({ event, club, siteUrl }: { event: EventReco
       {roster && roster.length > 0 && <ol className="present-names" aria-label="Latest check-ins">{roster.slice(0, 6).map((a) => <li key={a.wallet}>{a.name}</li>)}</ol>}
     </div>
   </div>}
-  {accessModal && <OrganizerAccessModal fixedClub={club} initialError={accessError} onClose={() => setAccessModal(false)} onUnlocked={(unlocked) => { setSession(unlocked.session); setAccessModal(false); setAccessError(""); }} />}
+  {accessModal && <OrganizerAccessModal fixedClub={club} initialError={accessError} onClose={() => { setAccessModal(false); if (!session) setAwarding(false); }} onUnlocked={onUnlocked} />}
   </>;
 }

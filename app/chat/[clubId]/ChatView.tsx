@@ -70,12 +70,16 @@ export default function ChatView({ clubId }: { clubId: string }) {
       </div>
       {token
         ? <ChatPanel clubId={clubId} officer={false} headers={{ "x-chat-token": token }} />
-        : <div className="dash-signin">
+        : <>
+          <div className="dash-signin">
             <Icon name="chat" size={22}/>
-            <div><strong>{wallet ? "Open the club chat" : "Sign in to chat"}</strong><span>{wallet ? "Sign a short message with your wallet to prove it’s you. It’s free and stays signed in for 7 days." : "Use the wallet you checked in with."}</span></div>
+            <div><strong>{wallet ? "Open the club chat" : "Sign in to chat"}</strong><span>{wallet ? "Sign a short message with your wallet to prove it’s you. It’s free and stays signed in for 7 days." : "Use the wallet you checked in with."} Below is a preview with sample messages.</span></div>
             <button className="button primary" disabled={busy} onClick={signIn}>{busy ? "Waiting for your wallet…" : wallet ? "Open chat" : embedded.enabled ? "Sign in" : "Connect wallet"} <Icon name="arrow" size={15}/></button>
             {error && <p className="form-error" role="alert" style={{ flexBasis: "100%" }}>{error}</p>}
-          </div>}
+          </div>
+          {/* Preview: sample groups and messages; sending asks for the same sign-in as the button above. */}
+          <ChatPanel clubId={clubId} officer={false} headers={{}} preview={{ onNeedSignIn: () => { void signIn(); } }} />
+        </>}
     </main>
   </>;
 }

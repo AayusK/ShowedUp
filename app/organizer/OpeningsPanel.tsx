@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ReceiptDownload } from "@/components/ReceiptDownload";
 import { Icon } from "@/components/Icon";
+import { PREVIEW_OPENINGS, SAMPLE_PROFILE_ROUTE, previewApplicants } from "@/lib/preview";
 import { explorerLink } from "@/lib/solana";
 import { ROLES } from "@/lib/badges";
 import { LEGACY_CLUB_NAME, type ClubInfo } from "@/lib/clubs";
@@ -42,7 +43,12 @@ function recordSummary(a: Applicant, needed: number): string {
  * accept or decline. Shown to any signed-in officer. Every action sends the club's passcode and
  * is checked again on the server, which also makes sure the opening belongs to this club.
  */
-export function OpeningsPanel({ session, club }: { session: OrganizerSession; club: ClubInfo | null }) {
+export function OpeningsPanel({ session, club, onNeedSignIn }: {
+  /** null = preview mode: sample openings and applicants, and every action asks for the passcode. */
+  session: OrganizerSession | null;
+  club: ClubInfo | null;
+  onNeedSignIn?: () => void;
+}) {
   const [openings, setOpenings] = useState<ClubOpening[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [modal, setModal] = useState(false);
@@ -64,9 +70,12 @@ export function OpeningsPanel({ session, club }: { session: OrganizerSession; cl
   useEffect(() => { setMounted(true); }, []);
 
   const clubName = club?.name ?? LEGACY_CLUB_NAME;
-  const { clubId, password } = session;
+  const clubId = session?.clubId ?? "";
+  const password = session?.password ?? "";
+  const preview = !session;
 
   const load = useCallback(async () => {
+    if (preview) { setOpenings(PREVIEW_OPENINGS); setLoadError(""); return; }
     try {
       const res = await fetch("/api/openings?mine=1", { cache: "no-store", headers: clubHeaders({ clubId, password }) });
       if (res.status === 401) { setLoadError("Your organizer session expired. Lock and sign in again."); setOpenings([]); return; }
@@ -78,7 +87,7 @@ export function OpeningsPanel({ session, club }: { session: OrganizerSession; cl
       setLoadError("Couldn’t load openings. Check that the openings tables exist (db/03_openings.sql), then refresh.");
       setOpenings([]);
     }
-  }, [clubId, password]);
+  }, [clubId, password, preview]);
   useEffect(() => { setOpenId(""); setList(null); load(); }, [load]);
 
   useEffect(() => {
@@ -89,6 +98,7 @@ export function OpeningsPanel({ session, club }: { session: OrganizerSession; cl
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!session) { setModal(false); onNeedSignIn?.(); return; }
     if (!title.trim()) { setError("Give the opening a title."); return; }
     const count = Number(minCount);
     if (!Number.isInteger(count) || count < MIN_COUNT_MIN || count > MIN_COUNT_MAX) { setError(`Ask for between ${MIN_COUNT_MIN} and ${MIN_COUNT_MAX} badges.`); return; }
@@ -134,6 +144,7 @@ export function OpeningsPanel({ session, club }: { session: OrganizerSession; cl
   // Loads the next page of applicants. The server reads each applicant's badges from Solana, a
   // limited number per request, so a long list arrives in pages.
   async function loadApplicants(id: string, offset: number, known: Applicant[]) {
+    if (!session) { setList(previewApplicants(id)); setListError(""); return; }
     setListBusy(true);
     setListError("");
     try {
@@ -159,6 +170,7 @@ export function OpeningsPanel({ session, club }: { session: OrganizerSession; cl
   }
 
   async function decide(openingId: string, applicant: Applicant, status: Decision) {
+    if (!session) { onNeedSignIn?.(); return; }
     setRowBusy(applicant.wallet);
     setListError("");
     try {
@@ -185,18 +197,18 @@ export function OpeningsPanel({ session, club }: { session: OrganizerSession; cl
   const previewCount = Number.isInteger(Number(minCount)) && Number(minCount) >= MIN_COUNT_MIN && Number(minCount) <= MIN_COUNT_MAX ? Number(minCount) : null;
 
   return <>
-    <div className="section-heading openings-heading"><div><span className="eyebrow">{clubName.toUpperCase()} · OPENINGS</span><h2>Openings</h2></div><button className="button secondary" onClick={() => { setError(""); setModal(true); }}><Icon name="plus" size={17}/> Post an opening</button></div>
+    <div className="section-heading openings-heading"><div><span className="eyebrow">{clubName.toUpperCase()} · OPENINGS</span><h2>Openings</h2></div><button className="button secondary" onClick={() => { if (preview) { onNeedSignIn?.(); return; } setError(""); setModal(true); }}><Icon name="plus" size={17}/> Post an opening</button></div>
     <div className="panel event-list openings-list">
       {openings === null && <div className="event-row"><div className="event-info"><h3>Loading openings…</h3></div></div>}
       {openings !== null && openings.length === 0 && <div className="event-row"><div className="event-info"><h3>{loadError ? "Couldn’t load openings." : "No openings yet."}</h3><p>{loadError || "Post an opening with a rule, and pick people from track records you can check yourself."}</p></div></div>}
       {openings?.map((o) => <div className="opening-item" key={o.id}>
-        <div className="event-row"><span className="history-check"><Icon name="people" size={17}/></span><div className="event-info"><h3>{o.title}</h3><p>{ruleSentence(o.role, o.minCount)} · {o.closed ? "Closed" : o.closesAt && mounted ? `Open until ${formatClosingDay(o.closesAt)}` : "Open"}</p></div><span className="row-count"><Icon name="people" size={16}/>{o.applications} {o.applications === 1 ? "application" : "applications"}{o.pending > 0 ? ` · ${o.pending} to decide` : ""}</span><Link className="pill-link" href={`/openings/${o.id}`}>Public page <Icon name="arrow" size={14}/></Link><button className="button secondary" aria-expanded={openId === o.id} onClick={() => toggleApplicants(o.id)}>{openId === o.id ? "Hide applicants" : "See applicants"}</button></div>
+        <div className="event-row"><span className="history-check"><Icon name="people" size={17}/></span><div className="event-info"><h3>{o.title}</h3><p>{ruleSentence(o.role, o.minCount)} · {o.closed ? "Closed" : o.closesAt && mounted ? `Open until ${formatClosingDay(o.closesAt)}` : "Open"}</p></div><span className="row-count"><Icon name="people" size={16}/>{o.applications} {o.applications === 1 ? "application" : "applications"}{o.pending > 0 ? ` · ${o.pending} to decide` : ""}</span>{!preview && <Link className="pill-link" href={`/openings/${o.id}`}>Public page <Icon name="arrow" size={14}/></Link>}<button className="button secondary" aria-expanded={openId === o.id} onClick={() => toggleApplicants(o.id)}>{openId === o.id ? "Hide applicants" : "See applicants"}</button></div>
         {openId === o.id && <div className="applicants">
           {list === null && listBusy && <p className="applicants-note">Reading track records from Solana…</p>}
           {list !== null && list.applicants.length === 0 && <p className="applicants-note">Nobody has applied yet. Share the public page with students.</p>}
           {list?.applicants.map((a) => <div className="applicant-row" key={a.wallet}>
             <div className="event-info"><h3>{a.name ?? shortAddress(a.wallet)}</h3><p>{recordSummary(a, o.minCount)}</p>
-              <div className="applicant-links"><Link className="text-link" href={`/profile/${a.wallet}`}>Track record <Icon name="arrow" size={13}/></Link><a className="text-link" href={explorerLink(a.wallet)} target="_blank" rel="noreferrer">Wallet on Solana Explorer <Icon name="external" size={13}/></a>{a.summary?.badges.map(b => <span key={b.receiptFile?.receipt.signature ?? b.mint}>
+              <div className="applicant-links"><Link className="text-link" href={`/profile/${preview ? SAMPLE_PROFILE_ROUTE : a.wallet}`}>Track record <Icon name="arrow" size={13}/></Link>{!preview && <a className="text-link" href={explorerLink(a.wallet)} target="_blank" rel="noreferrer">Wallet on Solana Explorer <Icon name="external" size={13}/></a>}{a.summary?.badges.map(b => <span key={b.receiptFile?.receipt.signature ?? b.mint}>
                 <a className="text-link" href={b.receiptFile ? explorerLink(b.receiptFile.receipt.signature, "tx") : explorerLink(b.mint!)} target="_blank" rel="noreferrer">{b.role} · {b.name} <Icon name="external" size={13}/></a>
                 {b.receiptFile && <ReceiptDownload file={b.receiptFile}/>}
               </span>)}</div></div>
