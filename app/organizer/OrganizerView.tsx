@@ -18,6 +18,8 @@ import { ClubsPanel } from "./ClubsPanel";
 import { AwardModal, type AwardTarget } from "./AwardModal";
 import { OpeningsPanel } from "./OpeningsPanel";
 import { ChatPanel } from "@/components/ChatPanel";
+import { PreviewNotice } from "@/components/PreviewNotice";
+import { PREVIEW_OPENINGS, PREVIEW_ROSTER, SAMPLE_PROFILE_ROUTE } from "@/lib/preview";
 
 interface EventItem {
   id: string;
@@ -96,6 +98,12 @@ export default function OrganizerView() {
     }).catch(() => setSession(saved)).finally(() => setSessionChecked(true));
   }, []);
 
+  // Preview mode: nobody is signed in, but every tab still opens. Public things (events, counts,
+  // the live feed) are the default club's real ones; members, chat, openings and applicants are
+  // sample data (lib/preview.ts), because the server only shares those with the club's officers.
+  // Anything that changes something asks for the passcode first.
+  const preview = !session && sessionChecked;
+
   // Registry admin: how many clubs wait for verification (a dot on the Clubs tab).
   const [waitingClubs, setWaitingClubs] = useState(0);
   useEffect(() => {
@@ -125,7 +133,8 @@ export default function OrganizerView() {
   const [roster, setRoster] = useState<RosterEntry[] | null>(null);
   const [rosterError, setRosterError] = useState(false);
   useEffect(() => {
-    if ((tab !== "members" && tab !== "overview") || !session) return;
+    if (tab !== "members" && tab !== "overview") return;
+    if (!session) { if (preview) { setRoster(PREVIEW_ROSTER); setRosterError(false); } return; }
     let cancelled = false;
     setRosterError(false);
     fetch(`/api/clubs/${session.clubId}/roster`, { cache: "no-store", headers: clubHeaders(session) })
@@ -133,7 +142,7 @@ export default function OrganizerView() {
       .then((d: { roster?: RosterEntry[] }) => { if (!cancelled) setRoster(d.roster ?? []); })
       .catch(() => { if (!cancelled) { setRoster([]); setRosterError(true); } });
     return () => { cancelled = true; };
-  }, [tab, session]);
+  }, [tab, session, preview]);
 
   // Activity tab: the live feed across clubs (QuickNode Streams), narrowed to this club. Polls
   // every 15 s while the tab is open.
@@ -154,7 +163,7 @@ export default function OrganizerView() {
   // How many applications are waiting for a decision, for the dot on the Openings icon.
   const [pending, setPending] = useState(0);
   useEffect(() => {
-    if (!session) { setPending(0); return; }
+    if (!session) { setPending(preview ? PREVIEW_OPENINGS.reduce((n, o) => n + o.pending, 0) : 0); return; }
     let cancelled = false;
     fetch("/api/openings?mine=1", { cache: "no-store", headers: clubHeaders(session) })
       .then((r) => (r.ok ? r.json() : null))
@@ -163,7 +172,7 @@ export default function OrganizerView() {
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [session, tab]);
+  }, [session, tab, preview]);
 
   useEffect(() => {
     const close = (e: KeyboardEvent) => { if (e.key === "Escape" && !createBusy) { setCreateModal(false); setAccessModal(false); } };
@@ -178,7 +187,24 @@ export default function OrganizerView() {
     setCreateModal(true);
   }
 
+  // "Award a badge" (or award more of one). In preview it asks for the passcode first; the award
+  // window opens once signed in, or is dropped if the passcode prompt is closed.
+  function startAward(target: AwardTarget | null) {
+    setAward(target);
+    if (!session) openAccess();
+  }
+
+  function closeAccess() {
+    setAccessModal(false);
+    setOpenCreateAfterAccess(false);
+    if (!session) setAward(false);
+  }
+
   function onUnlocked(unlocked: Unlocked) {
+    // Sample members make way for the real ones.
+    setRoster(null);
+    // Only the registry admin has a Clubs tab.
+    if (!unlocked.admin && tab === "clubs") setTab("overview");
     setSession(unlocked.session);
     setClub(unlocked.club);
     setAdmin(unlocked.admin);
@@ -194,6 +220,7 @@ export default function OrganizerView() {
 
   function lock() {
     setTab("overview");
+    setRoster(null);
     saveSession(null);
     setSession(null);
     setClub(null);
@@ -322,7 +349,7 @@ export default function OrganizerView() {
         {menuFor === e.id && <div className="dash-menu" role="menu">
           {contribution ? <>
             <Link role="menuitem" href={`/organizer/${e.id}`}><Icon name="people" size={16}/> See recipients</Link>
-            <button role="menuitem" type="button" onClick={() => { setMenuFor(null); setAward({ id: e.id, name: e.name, role: e.role }); }}><Icon name="spark" size={16}/> Award to more people</button>
+            <button role="menuitem" type="button" onClick={() => { setMenuFor(null); startAward({ id: e.id, name: e.name, role: e.role }); }}><Icon name="spark" size={16}/> Award to more people</button>
           </> : <>
             <Link role="menuitem" href={`/organizer/${e.id}`}><Icon name="calendar" size={16}/> {next ? "Start check-in" : "Open check-in"}</Link>
             <Link role="menuitem" href={`/organizer/${e.id}`}><Icon name="people" size={16}/> Who showed up</Link>
@@ -336,43 +363,42 @@ export default function OrganizerView() {
   return <><SiteHeader view="organizer" />
   <main className="dash">
     <nav className="dash-rail" aria-label="Club dashboard">
-      <button type="button" className={tab === "overview" ? "on" : ""} onClick={() => setTab("overview")} disabled={!session} aria-current={tab === "overview" ? "page" : undefined}><Icon name="home" size={19}/><span>Overview</span></button>
+      <button type="button" className={tab === "overview" ? "on" : ""} onClick={() => setTab("overview")} aria-current={tab === "overview" ? "page" : undefined}><Icon name="home" size={19}/><span>Overview</span></button>
       <button type="button" className={tab === "events" ? "on" : ""} onClick={() => setTab("events")} aria-current={tab === "events" ? "page" : undefined}><Icon name="calendar" size={19}/><span>Events</span></button>
-      <button type="button" className={tab === "badges" ? "on" : ""} onClick={() => setTab("badges")} disabled={!session} aria-current={tab === "badges" ? "page" : undefined}><Icon name="spark" size={19}/><span>Badges</span></button>
-      <button type="button" className={tab === "members" ? "on" : ""} onClick={() => setTab("members")} disabled={!session} aria-current={tab === "members" ? "page" : undefined}><Icon name="people" size={19}/><span>Members</span></button>
-      <button type="button" className={tab === "openings" ? "on" : ""} onClick={() => setTab("openings")} disabled={!session} aria-current={tab === "openings" ? "page" : undefined}><Icon name="door" size={19}/><span>Openings</span>{pending > 0 && <i className="dash-dot" aria-label={`${pending} to decide`}/>}</button>
-      <button type="button" className={tab === "activity" ? "on" : ""} onClick={() => setTab("activity")} disabled={!session} aria-current={tab === "activity" ? "page" : undefined}><Icon name="pulse" size={19}/><span>Activity</span></button>
-      <button type="button" className={tab === "chat" ? "on" : ""} onClick={() => setTab("chat")} disabled={!session} aria-current={tab === "chat" ? "page" : undefined}><Icon name="chat" size={19}/><span>Chat</span></button>
-      {admin && <button type="button" className={tab === "clubs" ? "on" : ""} onClick={() => setTab("clubs")} aria-current={tab === "clubs" ? "page" : undefined}><Icon name="shield" size={19}/><span>Clubs</span>{waitingClubs > 0 && <i className="dash-dot" aria-label={`${waitingClubs} waiting for verification`}/>}</button>}
+      <button type="button" className={tab === "badges" ? "on" : ""} onClick={() => setTab("badges")} aria-current={tab === "badges" ? "page" : undefined}><Icon name="spark" size={19}/><span>Badges</span></button>
+      <button type="button" className={tab === "members" ? "on" : ""} onClick={() => setTab("members")} aria-current={tab === "members" ? "page" : undefined}><Icon name="people" size={19}/><span>Members</span></button>
+      <button type="button" className={tab === "openings" ? "on" : ""} onClick={() => setTab("openings")} aria-current={tab === "openings" ? "page" : undefined}><Icon name="door" size={19}/><span>Openings</span>{pending > 0 && <i className="dash-dot" aria-label={`${pending} to decide`}/>}</button>
+      <button type="button" className={tab === "activity" ? "on" : ""} onClick={() => setTab("activity")} aria-current={tab === "activity" ? "page" : undefined}><Icon name="pulse" size={19}/><span>Activity</span></button>
+      <button type="button" className={tab === "chat" ? "on" : ""} onClick={() => setTab("chat")} aria-current={tab === "chat" ? "page" : undefined}><Icon name="chat" size={19}/><span>Chat</span></button>
+      {(admin || preview) && <button type="button" className={tab === "clubs" ? "on" : ""} onClick={() => setTab("clubs")} aria-current={tab === "clubs" ? "page" : undefined}><Icon name="shield" size={19}/><span>Clubs</span>{waitingClubs > 0 && <i className="dash-dot" aria-label={`${waitingClubs} waiting for verification`}/>}</button>}
       <span className="dash-rail-end" title={session ? `${clubName} · signed in` : "Not signed in"}>{session ? initials : "?"}</span>
     </nav>
     <div className="dash-main">
       <div className="dash-bar">
-        {session && <span className="dash-club-tile" aria-hidden="true">{initials}</span>}
+        {(session || preview) && <span className="dash-club-tile" aria-hidden="true">{initials}</span>}
         <div className="dash-title">
-          <h1>{session ? clubName : "Club dashboard"}</h1>
+          <h1>{session || preview ? clubName : "Club dashboard"}</h1>
+          {preview && <p><span className="sample-tag">Preview</span>{term && <span>{term}</span>}</p>}
           {session && <p>{club?.verified !== false && <span className="dash-verified"><Icon name="shield" size={13}/> Verified issuer</span>}{term && <span>{term}</span>}<button className="dash-lock" onClick={lock}>Lock</button></p>}
         </div>
         <span className="dash-spacer"/>
-        {session && (tab === "overview" || tab === "events" || tab === "badges") && <>
-          <button className="button secondary" disabled={club?.verified === false} onClick={() => setAward(null)}><Icon name="spark" size={16}/> Award a badge</button>
+        {(session || preview) && (tab === "overview" || tab === "events" || tab === "badges") && <>
+          <button className="button secondary" disabled={club?.verified === false} onClick={() => startAward(null)}><Icon name="spark" size={16}/> Award a badge</button>
           <button className="button primary" disabled={club?.verified === false} onClick={openCreate}><Icon name="plus" size={16}/> New event</button>
         </>}
       </div>
 
-      {!session && sessionChecked && <div className="dash-signin">
-        <Icon name="shield" size={22}/>
-        <div><strong>Sign in to your club</strong><span>Use your club’s passcode to create events, run check-in and see who showed up.</span></div>
+      {preview && <PreviewNotice text={<>Look around every tab. Events and activity are {LEGACY_CLUB_NAME}’s public ones; members, chat, openings and applicants are sample data. Enter your club’s passcode to see your real club and to create, award or change anything.</>}>
         <button className="button primary" onClick={() => openAccess()}>Enter passcode <Icon name="arrow" size={15}/></button>
         <button className="button secondary" onClick={() => openAccess(true)}><Icon name="plus" size={15}/> Create a club</button>
-      </div>}
+      </PreviewNotice>}
 
       {session && club && !club.verified && <div className="dash-pending-club" role="status">
         <Icon name="shield" size={18}/>
         <div><strong>Waiting for verification</strong><span>Your club is set up. Creating events and badges unlocks once ShowedUp verifies {club.name}; badges from unverified clubs wouldn’t count on anyone’s track record yet.</span></div>
       </div>}
 
-      {session && tab === "events" && <>
+      {(session || preview) && tab === "events" && <>
         <div className="dash-kpis">
           <span><strong>{events === null ? "–" : hosted.length}</strong> {hosted.length === 1 ? "event" : "events"}</span>
           <span><strong>{checkins ?? "–"}</strong> check-ins</span>
@@ -400,7 +426,7 @@ export default function OrganizerView() {
         {past.length > 0 && <><h2 className="dash-h">Past</h2><ul className="dash-list">{past.map((e) => eventRow(e))}</ul></>}
       </>}
 
-      {session && tab === "overview" && <div className="ov">
+      {(session || preview) && tab === "overview" && <div className="ov">
         <section className="ov-next">
           <span className="ov-label">Next event</span>
           {events === null ? <div className="skeleton" style={{height: 22, width: "60%", marginTop: 8}}/>
@@ -445,7 +471,7 @@ export default function OrganizerView() {
         </section>
       </div>}
 
-      {session && tab === "badges" && <>
+      {(session || preview) && tab === "badges" && <>
         <p className="dash-lede">Role badges your club gave for what people did: mentoring, speaking, volunteering. Each one is on the person’s track record.</p>
         {events === null ? <ul className="dash-list"><li className="dash-row"><div className="skeleton" style={{height: 14, width: "40%"}}/></li></ul>
           : roleBadges.length === 0 ? <p className="dash-empty">No role badges yet. Use “Award a badge” to give someone a Mentor, Speaker or Volunteer badge.</p>
@@ -454,11 +480,11 @@ export default function OrganizerView() {
               <span className="dash-name"><strong>{e.name}</strong><span className="dash-sub">{formatDay(e.date)}</span></span>
               {e.attendees !== undefined && <span className="dash-num">{e.attendees}<small>{e.attendees === 1 ? " person" : " people"}</small></span>}
               <Link className="dash-open" href={`/organizer/${e.id}`}>Recipients <Icon name="arrow" size={14}/></Link>
-              <button type="button" className="button secondary dash-small" onClick={() => setAward({ id: e.id, name: e.name, role: e.role })}><Icon name="plus" size={14}/> Award more</button>
+              <button type="button" className="button secondary dash-small" onClick={() => startAward({ id: e.id, name: e.name, role: e.role })}><Icon name="plus" size={14}/> Award more</button>
             </li>)}</ul>}
       </>}
 
-      {session && tab === "members" && <>
+      {(session || preview) && tab === "members" && <>
         <p className="dash-lede">Everyone holding one of your club’s badges, most active first. Names show only for people who checked in themselves.</p>
         {roster === null ? <ul className="dash-list"><li className="dash-row"><div className="skeleton" style={{height: 14, width: "40%"}}/></li></ul>
           : rosterError ? <p className="dash-empty">Couldn’t load members. Refresh to try again.</p>
@@ -468,11 +494,11 @@ export default function OrganizerView() {
               <span className="dash-av" aria-hidden="true">{Array.from(m.name)[0]?.toUpperCase()}</span>
               <span className="dash-name"><strong>{m.name}</strong>{tier && <span className="dash-sub">{tier.name}</span>}{Object.entries(m.roles).map(([role, n]) => <span key={role} className={`rec-pill rec-role-${role}`}>{n > 1 ? `${n} × ` : ""}{role}</span>)}</span>
               <span className="dash-num">{m.attended}<small>{m.attended === 1 ? " event" : " events"}</small></span>
-              <Link className="dash-open" href={`/profile/${m.wallet}`}>Track record <Icon name="arrow" size={14}/></Link>
+              <Link className="dash-open" href={`/profile/${session ? m.wallet : SAMPLE_PROFILE_ROUTE}`}>Track record <Icon name="arrow" size={14}/></Link>
             </li>; })}</ul>}
       </>}
 
-      {session && tab === "activity" && <>
+      {(session || preview) && tab === "activity" && <>
         <p className="dash-lede"><span className="ci-live">Live on Solana</span> Check-ins and badges from your club, as QuickNode Streams sees them on-chain.</p>
         {clubActivity === null ? <ul className="dash-list"><li className="dash-row"><div className="skeleton" style={{height: 14, width: "40%"}}/></li></ul>
           : clubActivity.length === 0 ? <p className="dash-empty">{activity?.stream === "off" ? "The live stream isn’t connected right now. Check-ins still work; they just won’t show here." : "Nothing new yet. Check-ins and badges show up here within seconds."}</p>
@@ -483,17 +509,19 @@ export default function OrganizerView() {
             </li>)}</ul>}
       </>}
 
-      {session && tab === "chat" && <>
+      {(session || preview) && tab === "chat" && <>
         <label className="chat-name-field">Your name in chat<input value={chatName} maxLength={40} placeholder="e.g. Priya, President" onChange={(e) => saveChatName(e.target.value)}/></label>
-        <ChatPanel clubId={session.clubId} officer headers={{ ...clubHeaders(session), ...(chatName.trim() ? { "x-chat-name": encodeURIComponent(chatName.trim()) } : {}) }} loadMembers={loadClubMembers}/>
+        <ChatPanel key={session ? `live:${session.clubId}` : "preview"} clubId={session?.clubId ?? LEGACY_CLUB_ID} officer
+          headers={session ? { ...clubHeaders(session), ...(chatName.trim() ? { "x-chat-name": encodeURIComponent(chatName.trim()) } : {}) } : {}}
+          loadMembers={loadClubMembers} preview={session ? undefined : { onNeedSignIn: () => openAccess() }}/>
       </>}
 
-      {session && tab === "openings" && <OpeningsPanel session={session} club={club} />}
-      {session && admin && tab === "clubs" && <ClubsPanel adminPassword={session.password} />}
+      {(session || preview) && tab === "openings" && <OpeningsPanel key={session ? `live:${session.clubId}` : "preview"} session={session} club={club} onNeedSignIn={() => openAccess()} />}
+      {((session && admin) || preview) && tab === "clubs" && <ClubsPanel key={session ? "live" : "preview"} adminPassword={session && admin ? session.password : null} onNeedSignIn={() => openAccess()} />}
     </div>
   </main>
   {award !== false && session && <AwardModal session={session} existing={award ?? undefined} events={hosted.filter(e => !e.mint)} onClose={() => setAward(false)} onChanged={loadEvents} />}
-  {accessModal && <OrganizerAccessModal startCreating={accessCreating} initialError={accessError} onClose={()=>setAccessModal(false)} onUnlocked={onUnlocked} />}
+  {accessModal && <OrganizerAccessModal startCreating={accessCreating} initialError={accessError} onClose={closeAccess} onUnlocked={onUnlocked} />}
   {createModal && <div className="modal-overlay" onClick={()=>!createBusy && setCreateModal(false)}><form role="dialog" aria-modal="true" aria-label="Create event" className="modal" onClick={e=>e.stopPropagation()} onSubmit={submitCreate}><button type="button" className="modal-close" aria-label="Close" disabled={createBusy} onClick={()=>setCreateModal(false)}>×</button><span className="eyebrow">MAKE ROOM FOR SOMETHING GOOD</span><h2>A reason to show up.</h2><p>Create an event for your community.</p><label className="field">Event name<input value={name} maxLength={80} placeholder="e.g. Builders Meeting" onChange={e=>setName(e.target.value)}/></label><div className="form-columns"><label className="field">Date<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label><label className="field">Time<input type="time" value={time} onChange={e=>setTime(e.target.value)}/></label></div><label className="field">Location<input value={location} maxLength={80} placeholder="e.g. UBC Nest, Room 2504 (optional)" onChange={e=>setLocation(e.target.value)}/></label><button type="submit" className="button primary full" disabled={createBusy}>{createBusy ? "Creating event token…" : "Create event"} <Icon name="arrow" size={16}/></button>{createError && <p className="form-error" role="alert">{createError}</p>}<small>Creates a nontransferable Token-2022 token on Solana devnet. The organizer wallet pays the fee. Takes a few seconds.</small></form></div>}
   </>;
 }

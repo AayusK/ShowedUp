@@ -297,6 +297,14 @@ Possible next work (ask before starting any of it):
   on. Stored in `profiles` (`db/07_profiles.sql`, RLS on, no policies); saving and reading a hidden
   draft need a fresh wallet signature (`/api/profile-card/[wallet]`). Never on-chain.
 
+- **Preview mode (Dec 4, owner's OK):** every tab and page opens without the club passcode or a
+  wallet. Signed out, the dashboard (all tabs, including Clubs), check-in, recipients, club chat and
+  `/profile/me` show sample data from `lib/preview.ts` under a "You’re looking at a preview" strip
+  (`components/PreviewNotice.tsx`); `/profile/sample` is the sample track record. Public data (events,
+  counts, live feed, clubs list) stays real. The server checks are unchanged: names, codes and every
+  action still need the passcode or a wallet signature, so action buttons ask to sign in first. The
+  sample check-in QR carries no claim code and can't check anyone in.
+
 ## 8. Gotchas
 
 - Always pass `TOKEN_2022_PROGRAM_ID` to every spl-token helper. The default is the *old* token

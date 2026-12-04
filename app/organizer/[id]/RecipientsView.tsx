@@ -6,6 +6,8 @@ import { Icon } from "@/components/Icon";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SiteFooter } from "@/components/SiteFooter";
 import { OrganizerAccessModal } from "@/components/OrganizerAccessModal";
+import { PreviewNotice } from "@/components/PreviewNotice";
+import { SAMPLE_PROFILE_ROUTE, previewAttendees } from "@/lib/preview";
 import { AwardModal } from "../AwardModal";
 import { formatDay } from "@/lib/format";
 import { explorerLink } from "@/lib/solana";
@@ -31,16 +33,25 @@ export default function RecipientsView({ event, club }: { event: EventRecord; cl
   const [revokeError, setRevokeError] = useState("");
 
   useEffect(() => {
+    // Not signed in to this club: the page opens in preview mode instead of asking right away.
     const saved = readSession();
-    if (!saved || saved.clubId !== club.id) { setCheckedSaved(true); setAccessModal(true); return; }
+    if (!saved || saved.clubId !== club.id) { setCheckedSaved(true); return; }
     checkSession(saved)
       .then((check) => {
         if (check.ok) setSession(saved);
-        else { saveSession(null); setAccessModal(true); }
+        else saveSession(null);
       })
       .catch(() => setSession(saved))
       .finally(() => setCheckedSaved(true));
   }, [club.id]);
+
+  // Preview mode: sample recipients; awarding or revoking asks for the passcode first.
+  const preview = checkedSaved && !session;
+  useEffect(() => {
+    if (!preview) return;
+    setRecipients(previewAttendees(6));
+    setRevocable(true);
+  }, [preview]);
 
   const load = useCallback(async () => {
     if (!session) return;
@@ -58,7 +69,8 @@ export default function RecipientsView({ event, club }: { event: EventRecord; cl
 
   // Take back a badge given by mistake: the club burns that person's token on Solana.
   const revoke = async (r: Attendee) => {
-    if (!session || revoking) return;
+    if (!session) { setAccessModal(true); return; }
+    if (revoking) return;
     if (!window.confirm(`Take back this badge from ${r.name}? It is removed from their track record on Solana. This can't be undone.`)) return;
     setRevoking(r.wallet);
     setRevokeError("");
@@ -87,8 +99,11 @@ export default function RecipientsView({ event, club }: { event: EventRecord; cl
         <h1>{event.name}</h1>
         <p><span className={`rec-pill rec-role-${event.role}`}>{event.role}</span> {formatDay(event.date)}{event.mint && <> · <a href={explorerLink(event.mint)} target="_blank" rel="noreferrer">Badge on Solana <Icon name="external" size={13}/></a></>}</p>
       </div>
-      <button className="button primary ci-present" disabled={!session} onClick={() => setAwardModal(true)}><Icon name="plus" size={16}/> Award to more people</button>
+      <button className="button primary ci-present" disabled={!checkedSaved} onClick={() => { setAwardModal(true); if (!session) setAccessModal(true); }}><Icon name="plus" size={16}/> Award to more people</button>
     </div>
+    {preview && <PreviewNotice text={<>The people below are samples. Enter {club.name}’s passcode to see who really has this badge and to award or revoke it.</>}>
+      <button className="button primary" onClick={() => setAccessModal(true)}>Enter passcode <Icon name="arrow" size={15}/></button>
+    </PreviewNotice>}
     <section className="ci-card rcp" aria-label="Who has this badge">
       <div className="ci-count"><strong>{recipients?.length ?? "–"}</strong><span>{recipients?.length === 1 ? "person has this badge" : "people have this badge"}</span></div>
       {recipients === null && <p className="rcp-empty">{loadError ? "Couldn’t load who has this badge. Refresh to try again." : !checkedSaved || session ? "Loading…" : "Sign in to see who has this badge."}</p>}
@@ -96,13 +111,13 @@ export default function RecipientsView({ event, club }: { event: EventRecord; cl
       {recipients && recipients.length > 0 && <ul className="rcp-list">{recipients.map((r) => <li key={r.wallet}>
         <span className="rcp-av" aria-hidden="true">{Array.from(r.name)[0]?.toUpperCase()}</span>
         <div><strong>{r.name}</strong><code>{r.wallet.slice(0, 4)}…{r.wallet.slice(-4)}</code></div>
-        <a className="rcp-link" href={`/profile/${r.wallet}`}>Track record <Icon name="arrow" size={13}/></a>
+        <a className="rcp-link" href={`/profile/${preview ? SAMPLE_PROFILE_ROUTE : r.wallet}`}>Track record <Icon name="arrow" size={13}/></a>
         {revocable && <button type="button" className="text-link revoke-button" disabled={revoking !== null} onClick={() => revoke(r)}>{revoking === r.wallet ? "Revoking…" : "Revoke"}</button>}
       </li>)}</ul>}
       {revokeError && <p className="form-error revoke-error" role="alert">{revokeError}</p>}
     </section>
   </main><SiteFooter />
-  {accessModal && <OrganizerAccessModal fixedClub={club} onClose={() => setAccessModal(false)} onUnlocked={(unlocked) => { setSession(unlocked.session); setAccessModal(false); }} />}
+  {accessModal && <OrganizerAccessModal fixedClub={club} onClose={() => { setAccessModal(false); if (!session) setAwardModal(false); }} onUnlocked={(unlocked) => { setRecipients(null); setSession(unlocked.session); setAccessModal(false); }} />}
   {awardModal && session && <AwardModal session={session} existing={{ id: event.id, name: event.name, role: event.role }} onClose={() => setAwardModal(false)} onChanged={load} />}
   </>;
 }

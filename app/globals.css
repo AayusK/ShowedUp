@@ -1013,3 +1013,10 @@ body{font-family:var(--font-geist-sans),ui-sans-serif,system-ui,-apple-system,"S
 .rec-private{font-size:12px;color:var(--sub);background:#f1f3f7;border-radius:999px;padding:2px 8px}
 .rec-unlock-private{display:flex;flex-direction:column;gap:8px;align-items:flex-start;max-width:760px;margin:24px auto 0;padding:18px 22px;border-radius:24px}
 .rec-unlock-private p{font-size:13.5px;color:var(--sub);margin:0}
+
+/* Preview mode (2026-12-04): pages that need the club passcode or a wallet open for everyone,
+   with sample data and this strip on top. Buttons that change something ask to sign in first. */
+.preview-notice{color:var(--blue)}
+.preview-notice a{color:var(--blue);text-decoration:underline}
+.rec-page>.preview-notice{max-width:760px;margin:24px auto 0}
+.sample-tag{display:inline-flex;align-items:center;font-size:11.5px;font-weight:600;letter-spacing:.02em;color:var(--blue);background:var(--blue-soft);border-radius:999px;padding:2px 8px}

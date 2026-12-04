@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Icon } from "./Icon";
 import { CHAT_BODY_MAX, GROUP_NAME_MAX, GROUP_PURPOSE_MAX, type ChatGroup, type ChatMessage } from "@/lib/chat";
+import { PREVIEW_CHAT_GROUPS, previewChat } from "@/lib/preview";
 
 const POLL_MS = 4000;
 
@@ -13,13 +14,18 @@ interface Person { wallet: string; name: string }
  * dashboard (club passcode headers) and by members on /chat/[clubId] (their chat token). New
  * messages are fetched every few seconds while the tab is visible.
  */
-export function ChatPanel({ clubId, headers, officer, loadMembers }: {
+export function ChatPanel({ clubId, headers, officer, loadMembers, preview }: {
   clubId: string;
   /** Auth headers for every request (club passcode, or the member's chat token). */
   headers: Record<string, string>;
   officer: boolean;
   /** Officers: the club's member list, to pick people for a group. */
   loadMembers?: () => Promise<Person[]>;
+  /**
+   * Preview mode (not signed in): sample groups and messages, nothing is fetched, and sending or
+   * changing anything calls onNeedSignIn instead.
+   */
+  preview?: { onNeedSignIn: () => void };
 }) {
   const base = `/api/chat/${clubId}`;
   const [groups, setGroups] = useState<ChatGroup[] | null>(null);
@@ -34,7 +40,14 @@ export function ChatPanel({ clubId, headers, officer, loadMembers }: {
   const listRef = useRef<HTMLDivElement>(null);
   const headersKey = JSON.stringify(headers);
 
+  const previewMode = !!preview;
+  const needSignIn = preview?.onNeedSignIn;
   const loadGroups = useCallback(async () => {
+    if (previewMode) {
+      setGroups(PREVIEW_CHAT_GROUPS);
+      setOpenId((cur) => cur ?? PREVIEW_CHAT_GROUPS[0].id);
+      return;
+    }
     try {
       const res = await fetch(`${base}/groups`, { headers: JSON.parse(headersKey), cache: "no-store" });
       const data = await res.json().catch(() => ({}));
@@ -50,7 +63,7 @@ export function ChatPanel({ clubId, headers, officer, loadMembers }: {
     } catch {
       setError("Couldn’t reach the server.");
     }
-  }, [base, headersKey]);
+  }, [base, headersKey, previewMode]);
 
   useEffect(() => { void loadGroups(); }, [loadGroups]);
 
@@ -60,6 +73,12 @@ export function ChatPanel({ clubId, headers, officer, loadMembers }: {
     if (!openId) return;
     let cancelled = false;
     lastId.current = 0;
+    if (previewMode) {
+      const sample = previewChat(openId);
+      setMessages(sample.messages);
+      setPeople(sample.people);
+      return;
+    }
     setMessages([]);
     setPeople(null);
     const h = JSON.parse(headersKey);
@@ -80,7 +99,7 @@ export function ChatPanel({ clubId, headers, officer, loadMembers }: {
       .then((r) => (r.ok ? r.json() : null)).then((d) => { if (!cancelled && d) setPeople(d.people); }).catch(() => {});
     const timer = window.setInterval(pull, POLL_MS);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [openId, base, headersKey]);
+  }, [openId, base, headersKey, previewMode]);
 
   // Keep the newest message in view.
   useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight }); }, [messages.length]);
@@ -89,6 +108,7 @@ export function ChatPanel({ clubId, headers, officer, loadMembers }: {
     e?.preventDefault();
     const body = draft.trim();
     if (!body || !openId || sending) return;
+    if (needSignIn) { needSignIn(); return; }
     setSending(true);
     try {
       const res = await fetch(`${base}/groups/${openId}/messages`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ body }) });
@@ -107,12 +127,14 @@ export function ChatPanel({ clubId, headers, officer, loadMembers }: {
 
   async function archive() {
     if (!openId) return;
+    if (needSignIn) { needSignIn(); return; }
     await fetch(`${base}/groups/${openId}`, { method: "PATCH", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ archive: true }) });
     setOpenId(null);
     await loadGroups();
   }
   async function removePerson(wallet: string) {
     if (!openId) return;
+    if (needSignIn) { needSignIn(); return; }
     await fetch(`${base}/groups/${openId}`, { method: "PATCH", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ remove: [wallet] }) });
     setPeople((p) => p?.filter((x) => x.wallet !== wallet) ?? null);
     void loadGroups();
@@ -123,7 +145,7 @@ export function ChatPanel({ clubId, headers, officer, loadMembers }: {
 
   return <div className="chat">
     <aside className="chat-groups" aria-label="Groups">
-      <div className="chat-groups-head"><h2>Groups</h2>{officer && <button type="button" className="button primary chat-new" onClick={() => setModal("new")}><Icon name="plus" size={14}/> New group</button>}</div>
+      <div className="chat-groups-head"><h2>Groups</h2>{officer && <button type="button" className="button primary chat-new" onClick={() => (needSignIn ? needSignIn() : setModal("new"))}><Icon name="plus" size={14}/> New group</button>}</div>
       {groups === null ? <p className="chat-muted">Loading…</p> : groups.length === 0 ? <p className="chat-muted">{error || "No groups yet."}</p>
         : <ul>{groups.map((g) => <li key={g.id}><button type="button" className={g.id === openId ? "on" : ""} onClick={() => setOpenId(g.id)}>
             <span className="chat-g-icon" aria-hidden="true">{g.isEveryone ? "#" : Array.from(g.name)[0]?.toUpperCase()}</span>
@@ -136,7 +158,7 @@ export function ChatPanel({ clubId, headers, officer, loadMembers }: {
         <header className="chat-room-head">
           <div><h3>{open.name}</h3><small>{open.purpose ? `${open.purpose} · ` : ""}{open.memberCount} {open.memberCount === 1 ? "person" : "people"}</small></div>
           {officer && !open.isEveryone && <div className="chat-room-actions">
-            <button type="button" className="button secondary" onClick={() => setModal("add")}><Icon name="plus" size={14}/> Add people</button>
+            <button type="button" className="button secondary" onClick={() => (needSignIn ? needSignIn() : setModal("add"))}><Icon name="plus" size={14}/> Add people</button>
             <button type="button" className="button secondary" onClick={archive}>Archive</button>
           </div>}
         </header>

@@ -10,7 +10,11 @@ import { CLUB_NAME_MAX, LEGACY_CLUB_ID, PASSCODE_MIN, isValidPasscode, type Club
  * form to add a club. Shown only when signed in to the default club, whose passcode is also the
  * admin password. Every change is checked again on the server.
  */
-export function ClubsPanel({ adminPassword }: { adminPassword: string }) {
+export function ClubsPanel({ adminPassword, onNeedSignIn }: {
+  /** null = preview mode: the clubs list is public, but adding or verifying asks for the passcode. */
+  adminPassword: string | null;
+  onNeedSignIn?: () => void;
+}) {
   const [clubs, setClubs] = useState<ClubInfo[] | null>(null);
   const [modal, setModal] = useState(false);
   const [name, setName] = useState("");
@@ -56,6 +60,7 @@ export function ClubsPanel({ adminPassword }: { adminPassword: string }) {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!adminPassword) { setModal(false); onNeedSignIn?.(); return; }
     if (!name.trim()) { setError("Give the club a name."); return; }
     if (passcode.length < PASSCODE_MIN) { setError(`Choose a passcode with at least ${PASSCODE_MIN} characters.`); return; }
     if (!isValidPasscode(passcode)) { setError("Use plain letters, numbers and symbols, with no space at the start or end."); return; }
@@ -90,6 +95,7 @@ export function ClubsPanel({ adminPassword }: { adminPassword: string }) {
   }
 
   async function setClubVerified(club: ClubInfo, next: boolean) {
+    if (!adminPassword) { onNeedSignIn?.(); return; }
     setRowBusy(club.id);
     setRowError("");
     try {
@@ -108,7 +114,7 @@ export function ClubsPanel({ adminPassword }: { adminPassword: string }) {
   }
 
   return <>
-    <div className="section-heading clubs-heading"><div><span className="eyebrow">REGISTRY ADMIN</span><h2>Clubs</h2></div><button className="button secondary" onClick={() => { setError(""); setModal(true); }}><Icon name="plus" size={17}/> Add a club</button></div>
+    <div className="section-heading clubs-heading"><div><span className="eyebrow">REGISTRY ADMIN</span><h2>Clubs</h2></div><button className="button secondary" onClick={() => { if (!adminPassword) { onNeedSignIn?.(); return; } setError(""); setModal(true); }}><Icon name="plus" size={17}/> Add a club</button></div>
     {organizer && <div className={`club-wallet${low ? " is-low" : ""}`}>
       <Icon name="shield" size={18}/>
       <div><strong>Organizer wallet: {sol === null ? "…" : `${sol.toFixed(3)} SOL`}</strong><span>{low ? "Running low. Fund it at faucet.solana.com before the next event: " : "Pays every fee for every club: about 0.003 SOL per event and 0.002 SOL per new attendee. "}<a href={explorerLink(organizer)} target="_blank" rel="noreferrer">{organizer.slice(0, 4)}…{organizer.slice(-4)}</a></span></div>
